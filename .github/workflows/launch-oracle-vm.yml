@@ -1,0 +1,88 @@
+name: Auto-Retry Oracle Always Free VM
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Safe retry every 15 minutes (respects Oracle API limits)
+    - cron: "*/15 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oci-vm-retry
+  cancel-in-progress: false
+
+jobs:
+  try-launch:
+    name: Try launching Always Free ARM VM
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: curl, openssl, json
+
+      - name: Install Composer dependencies
+        run: composer install --no-dev --prefer-dist --no-progress --no-interaction
+
+      - name: Verify required secrets are set
+        env:
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_USER_ID: ${{ secrets.OCI_USER_ID }}
+          OCI_TENANCY_ID: ${{ secrets.OCI_TENANCY_ID }}
+          OCI_KEY_FINGERPRINT: ${{ secrets.OCI_KEY_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_SUBNET_ID: ${{ secrets.OCI_SUBNET_ID }}
+          OCI_IMAGE_ID: ${{ secrets.OCI_IMAGE_ID }}
+          OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
+        run: |
+          missing=0
+          for name in OCI_REGION OCI_USER_ID OCI_TENANCY_ID OCI_KEY_FINGERPRINT OCI_PRIVATE_KEY OCI_SUBNET_ID OCI_IMAGE_ID OCI_SSH_PUBLIC_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "Missing GitHub secret: $name"
+              missing=1
+            fi
+          done
+          if [ "$missing" -eq 1 ]; then
+            echo "Add the missing secrets under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Write temporary private key
+        env:
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          printf '%s\n' "$OCI_PRIVATE_KEY" > /tmp/oci_key.pem
+          chmod 600 /tmp/oci_key.pem
+
+      - name: Attempt Oracle VM launch
+        env:
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_USER_ID: ${{ secrets.OCI_USER_ID }}
+          OCI_TENANCY_ID: ${{ secrets.OCI_TENANCY_ID }}
+          OCI_KEY_FINGERPRINT: ${{ secrets.OCI_KEY_FINGERPRINT }}
+          OCI_PRIVATE_KEY_FILENAME: /tmp/oci_key.pem
+          OCI_SUBNET_ID: ${{ secrets.OCI_SUBNET_ID }}
+          OCI_IMAGE_ID: ${{ secrets.OCI_IMAGE_ID }}
+          OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
+          OCI_AVAILABILITY_DOMAIN: ${{ secrets.OCI_AVAILABILITY_DOMAIN }}
+          OCI_SHAPE: ${{ secrets.OCI_SHAPE || 'VM.Standard.A1.Flex' }}
+          OCI_OCPUS: ${{ secrets.OCI_OCPUS || '2' }}
+          OCI_MEMORY_IN_GBS: ${{ secrets.OCI_MEMORY_IN_GBS || '12' }}
+          OCI_MAX_INSTANCES: "1"
+          CACHE_AVAILABILITY_DOMAINS: "0"
+          TOO_MANY_REQUESTS_TIME_WAIT: "60"
+          TELEGRAM_BOT_API_KEY: ${{ secrets.TELEGRAM_BOT_API_KEY }}
+          TELEGRAM_USER_ID: ${{ secrets.TELEGRAM_USER_ID }}
+        run: php index.php
+
+      - name: Clean up temporary private key
+        if: always()
+        run: rm -f /tmp/oci_key.pem
